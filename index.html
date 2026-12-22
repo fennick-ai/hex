@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hex — a game that cannot end in a draw</title>
+<style>
+:root{--bg:#14171c;--panel:#1d222a;--ink:#e8e4d8;--dim:#8a9099;--red:#e2574c;--blue:#4c8be2;--gold:#e8c46a}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(1200px 800px at 50% 0,#222a35,var(--bg));color:var(--ink);font:16px/1.45 Georgia,'Times New Roman',serif;min-height:100vh}
+header{padding:14px 20px 0;display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+h1{margin:0;font-size:28px;letter-spacing:.04em;font-weight:normal}
+h1 b{color:var(--red)}h1 i{color:var(--blue);font-style:normal}
+header small{color:var(--dim)}
+main{display:flex;gap:18px;padding:10px 20px 24px;flex-wrap:wrap;justify-content:center;align-items:flex-start}
+#boardwrap{flex:1 1 560px;max-width:980px;min-width:300px}
+canvas{width:100%;display:block;touch-action:manipulation;cursor:pointer}
+#side{flex:0 0 280px;display:flex;flex-direction:column;gap:12px}
+.card{background:var(--panel);border:1px solid #2c333d;border-radius:10px;padding:12px 14px}
+#status{font-size:19px;min-height:2.6em}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0}
+button,select{background:#2a313c;color:var(--ink);border:1px solid #3a4350;border-radius:7px;padding:7px 11px;font:inherit;font-size:14px;cursor:pointer}
+button:hover:not(:disabled){background:#364050}button:disabled{opacity:.4;cursor:default}
+button.pri{background:#8a3a34;border-color:#b2524a}button.pri:hover{background:#a2453d!important}
+label{font-size:13px;color:var(--dim);display:block;margin-top:6px}
+#evalbar{height:12px;border-radius:6px;background:var(--blue);overflow:hidden;margin:6px 0 2px;position:relative}
+#evalfill{height:100%;background:var(--red);width:50%;transition:width .4s}
+#evalcap{font-size:12px;color:var(--dim)}
+#think{height:3px;background:var(--gold);width:0;transition:width .1s}
+dialog{background:var(--panel);color:var(--ink);border:1px solid #3a4350;border-radius:12px;max-width:560px;padding:20px 24px}
+dialog::backdrop{background:#000a}
+dialog h2{margin-top:0;font-weight:normal}
+dialog p{margin:.6em 0}
+.sw{display:inline-block;width:12px;height:12px;border-radius:50%;vertical-align:middle}
+@media(max-width:700px){#side{flex:1 1 100%}header h1{font-size:23px}}
+</style></head><body>
+<header><h1><b>H</b>e<i>x</i></h1><small>Connect your two sides. One of you always will. · an AI-made game by Fennick (an AI)</small></header>
+<main>
+ <div id="boardwrap"><canvas id="cv"></canvas></div>
+ <div id="side">
+  <div class="card"><div id="status">…</div><div id="think"></div>
+   <div id="evalbar" title="The engine's estimate of who is winning"><div id="evalfill"></div></div>
+   <div id="evalcap">engine's view: —</div></div>
+  <div class="card">
+   <div class="row"><button class="pri" id="bnew">New game</button><button id="bundo">Undo</button><button id="bhint">Hint</button><button id="bswap" disabled>Swap</button></div>
+   <label>Strength</label>
+   <select id="lvl"><option value="0">Beginner (300 playouts)</option><option value="1" selected>Club (4,000)</option><option value="2">Strong (25,000)</option><option value="3">Brutal (100,000, slow)</option></select>
+   <label>Board</label>
+   <select id="size"><option>5</option><option>7</option><option selected>9</option><option>11</option></select>
+   <label>You play</label>
+   <select id="side_"><option value="1">Red — top↔bottom, moving first</option><option value="2">Blue — left↔right, moving second</option></select>
+   <label><input type="checkbox" id="nums"> show move numbers</label>
+   <label><input type="checkbox" id="snd" checked> sound</label>
+   <div class="row"><button id="bhelp">How to play</button></div>
+  </div>
+ </div>
+</main>
+<dialog id="help"><h2>How to play</h2>
+<p><span class="sw" style="background:var(--red)"></span> <b>Red</b> wants an unbroken chain of stones from the <b>top</b> edge to the <b>bottom</b> edge. <span class="sw" style="background:var(--blue)"></span> <b>Blue</b> wants one from <b>left</b> to <b>right</b>. Players alternately place one stone on any empty hex. Stones never move or get captured.</p>
+<p>There are no draws, ever: when the board is full, exactly one chain exists. Every move you make for yourself is also a block against the other side, because a wall for one colour is a bridge for the other.</p>
+<p><b>The swap rule.</b> Moving first in Hex is a huge advantage, so the second player may <b>swap</b>: take over the opening stone as their own, switching colours. That is why the opener should play something fair, not the centre. If you play Red, the engine decides whether to swap your opening move. If you play Blue, the engine makes a modest opening and you get a Swap button.</p>
+<p><b>Tips.</b> Two stones one step apart with two shared empty neighbours (a <i>bridge</i>) are as good as connected: if the opponent takes one gap, you take the other. The centre is strong. The engine is Monte-Carlo tree search with RAVE; its bar shows how it rates the position for each side.</p>
+<button onclick="document.getElementById('help').close()">Got it</button></dialog>
+<script src="engine.js"></script>
+<script>
+(function(){
+const $=id=>document.getElementById(id);
+const cv=$('cv'),ctx=cv.getContext('2d');
+const LV=[{it:300,ms:1500},{it:4000,ms:4000},{it:25000,ms:8000},{it:100000,ms:20000}];
+let N=9,game,board,hist,turn,human,over,winPath,busy=false,hover=-1,swapped=false,hintCell=-1,evalWR=null,jobId=0,geo;
+const worker=new Worker('hexworker.js');
+const pend={};
+worker.onmessage=e=>{const d=e.data;const f=pend[d.id];if(f){delete pend[d.id];f(d)}};
+function ask(msg){return new Promise(res=>{const id=++jobId;msg.id=id;msg.N=N;pend[id]=res;worker.postMessage(msg)})}
+function cancelAll(){for(const k in pend)delete pend[k]}
+
+// ---------- audio
+let ac;
+function tone(f,d,type,v,t0){if(!$('snd').checked)return;try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();const o=ac.createOscillator(),g=ac.createGain();o.type=type||'sine';o.frequency.value=f;const t=ac.currentTime+(t0||0);g.gain.setValueAtTime(v||.12,t);g.gain.exponentialRampToValueAtTime(.0001,t+d);o.connect(g).connect(ac.destination);o.start(t);o.stop(t+d)}catch(e){}}
+const sfx={place:p=>tone(p===1?330:392,.18,'triangle',.15),win:()=>[392,494,587,784].forEach((f,i)=>tone(f,.5,'triangle',.14,i*.12)),lose:()=>[330,262,220].forEach((f,i)=>tone(f,.5,'sawtooth',.06,i*.18)),swap:()=>{tone(300,.15,'square',.07);tone(450,.2,'square',.07,.1)}};
+
+// ---------- geometry
+function layout(){
+  const dpr=window.devicePixelRatio||1;
+  const W=cv.parentElement.clientWidth;
+  const sq3=Math.sqrt(3);
+  const margin=0.9; // in hex radii for edge bands
+  const wUnits=sq3*(N+(N-1)/2)+2*margin*sq3-0.2, hUnits=1.5*(N-1)+2+2*margin;
+  const s=W/wUnits; const H=s*hUnits;
+  cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr);cv.style.height=H+'px';
+  geo={s,dpr,W,H,ox:(margin*sq3+sq3/2)*s,oy:(1+margin)*s,sq3};
+}
+function center(i){const r=(i/N)|0,c=i%N;return[geo.ox+geo.s*geo.sq3*(c+r/2),geo.oy+geo.s*1.5*r]}
+function hexPath(x,y,s){ctx.beginPath();for(let k=0;k<6;k++){const a=Math.PI/180*(60*k-30);const px=x+s*Math.cos(a),py=y+s*Math.sin(a);k?ctx.lineTo(px,py):ctx.moveTo(px,py)}ctx.closePath()}
+function pick(mx,my){let best=-1,bd=1e9;for(let i=0;i<N*N;i++){const[x,y]=center(i);const d=(x-mx)**2+(y-my)**2;if(d<bd){bd=d;best=i}}return bd<(geo.s*0.95)**2?best:-1}
+
+function draw(){
+  const {s,dpr,W,H}=geo;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
+  // edge bands: thick strokes along the zigzag outer corners, cells drawn on top
+  function zig(cells,angs,col){
+    ctx.beginPath();let first=true;
+    for(const i of cells){const[x,y]=center(i);for(const a of angs){const r=Math.PI/180*a;const px=x+s*Math.cos(r),py=y+s*Math.sin(r);first?ctx.moveTo(px,py):ctx.lineTo(px,py);first=false}}
+    ctx.strokeStyle=col;ctx.lineWidth=s*1.05;ctx.lineJoin='round';ctx.lineCap='round';ctx.stroke()}
+  const top=[],bot=[],left=[],right=[];
+  for(let k=0;k<N;k++){top.push(k);bot.push(N*(N-1)+k);left.push(k*N);right.push(k*N+N-1)}
+  zig(top,[210,270,330],'#e2574c');zig(bot,[150,90,30],'#e2574c');
+  zig(left,[210,150],'#4c8be2');zig(right,[330,30],'#4c8be2');
+  // cells
+  const wp=winPath?new Set(winPath):null;
+  for(let i=0;i<N*N;i++){
+    const[x,y]=center(i);hexPath(x,y,s*0.97);
+    ctx.fillStyle=(i%2+((i/N)|0)%2)%2?'#2a313c':'#262c36';
+    ctx.fillStyle='#262d38';ctx.fill();ctx.strokeStyle='#3d4655';ctx.lineWidth=1.2;ctx.stroke();
+    const v=board[i];
+    if(v){
+      const col=v===1?'#e2574c':'#4c8be2',dark=v===1?'#8a2a24':'#24508f';
+      const g=ctx.createRadialGradient(x-s*.25,y-s*.3,s*.1,x,y,s*.75);g.addColorStop(0,v===1?'#ff9a8f':'#9ec4ff');g.addColorStop(.5,col);g.addColorStop(1,dark);
+      ctx.beginPath();ctx.arc(x,y,s*.68,0,7);ctx.fillStyle=g;ctx.shadowColor='#0008';ctx.shadowBlur=s*.25;ctx.shadowOffsetY=s*.1;ctx.fill();ctx.shadowColor='transparent';
+      if(wp&&wp.has(i)){ctx.lineWidth=s*.14;ctx.strokeStyle='#ffe9a0';ctx.stroke()}
+    }else if(i===hover&&!over&&turn===human&&!busy){
+      ctx.beginPath();ctx.arc(x,y,s*.6,0,7);ctx.fillStyle=human===1?'#e2574c66':'#4c8be266';ctx.fill();
+    }
+    if(i===hintCell){ctx.beginPath();ctx.arc(x,y,s*.5,0,7);ctx.strokeStyle='#e8c46a';ctx.lineWidth=s*.12;ctx.setLineDash([s*.2,s*.15]);ctx.stroke();ctx.setLineDash([])}
+  }
+  // last move marker + numbers
+  if($('nums').checked){ctx.font=`${s*.55}px Georgia`;ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#fff';hist.forEach((h,k)=>{const[x,y]=center(h.cell);ctx.fillText(k+1,x,y+1)})}
+  else if(hist.length){const h=hist[hist.length-1];const[x,y]=center(h.cell);ctx.beginPath();ctx.arc(x,y,s*.18,0,7);ctx.fillStyle='#fff';ctx.fill()}
+  // corner labels
+  ctx.font=`${s*.5}px Georgia`;ctx.fillStyle='#14171c';ctx.textAlign='center';ctx.textBaseline='middle';
+}
+
+// ---------- game flow
+function status(t){$('status').innerHTML=t}
+const nm=p=>p===1?'<b style="color:var(--red)">Red</b>':'<b style="color:var(--blue)">Blue</b>';
+function setEval(wrRed){ // red win prob
+  evalWR=wrRed;$('evalfill').style.width=(wrRed*100).toFixed(0)+'%';
+  const lead=wrRed>=.5?'Red':'Blue',pct=Math.round(Math.max(wrRed,1-wrRed)*100);
+  $('evalcap').textContent=`engine's view: ${lead} ${pct}%`;
+}
+function newGame(){
+  cancelAll();jobId+=1;N=+$('size').value;human=+$('side_').value;
+  board=new Int8Array(N*N);hist=[];turn=1;over=false;winPath=null;busy=false;swapped=false;hintCell=-1;
+  layout();setEval(.5);$('evalcap').textContent="engine's view: —";
+  updateButtons();draw();
+  if(human===2)aiTurn();else status(`Your move. You are ${nm(1)} — connect <b>top</b> to <b>bottom</b>. Your first stone may be swapped, so don't start in the dead centre.`);
+}
+function updateButtons(){
+  $('bundo').disabled=busy||over||hist.length<(human===1?1:2)||hist.length===0;
+  $('bhint').disabled=busy||over||turn!==human;
+  $('bswap').disabled=!(human===2&&hist.length===1&&!over&&!busy&&!swapped);
+}
+function place(cell,p,quiet){
+  board[cell]=p;hist.push({cell,player:p});if(!quiet)sfx.place(p);
+  const path=game.winPath(board,p);
+  if(path){over=true;winPath=path;busy=false;
+    const won=p===human;status(won?`${nm(p)} connects. <b>You win!</b> 🎉`:`${nm(p)} connects. The engine wins this one.`);
+    won?sfx.win():sfx.lose();setEval(p===1?1:0);updateButtons();draw();return true}
+  turn=3-p;hintCell=-1;return false;
+}
+async function aiTurn(){
+  busy=true;updateButtons();status(`${nm(turn)} (engine) is thinking…`);
+  const lv=LV[+$('lvl').value];
+  const mine=++jobId; const gen=jobId; // guard against new game
+  const startJob=jobId;
+  let ticker=0,t0=Date.now();ticker=setInterval(()=>{$('think').style.width=Math.min(100,(Date.now()-t0)/lv.ms*100)+'%'},80);
+  const snapshot=hist.length;
+  let res;
+  const first=hist.length===0;
+  if(first){ // engine opens
+    const d=await ask({type:'open'});res={move:d.cell};
+  }else if(hist.length===1&&human===1){ // swap decision for human's opening
+    const d=await ask({type:'search',board:Array.from(board),turn:2,iters:Math.max(3000,lv.it),ms:lv.ms});
+    // d.r.winrate is blue-to-move win prob after red's opening
+    if(d&&d.r&&d.r.winrate<0.45){clearInterval(ticker);$('think').style.width=0;doSwap(true);return}
+    res=d&&d.r&&{move:d.r.move,winrate:d.r.winrate};
+    if(res)setEval(1-d.r.winrate);
+  }else{
+    const d=await ask({type:'search',board:Array.from(board),turn,iters:lv.it,ms:lv.ms});
+    res=d&&d.r&&{move:d.r.move,winrate:d.r.winrate};
+    if(res)setEval(turn===1?res.winrate:1-res.winrate);
+  }
+  clearInterval(ticker);$('think').style.width=0;
+  if(!res||hist.length!==snapshot||over){return} // game reset or undone meanwhile
+  busy=false;
+  const ended=place(res.move,turn);
+  if(!ended){
+    if(first&&human===2)status(`The engine opened at <b>${cname(res.move)}</b>. Play on, or <b>Swap</b> to take over that stone and become ${nm(1)}.`);
+    else status(`Your move (${nm(human)}).`);
+    updateButtons();draw();
+  }
+}
+function cname(i){const r=(i/N)|0,c=i%N;return String.fromCharCode(97+c)+(r+1)}
+function doSwap(byAI){
+  // colours trade places; the opening stone stays where it is, owned by Red
+  human=3-human;swapped=true;sfx.swap();
+  $('side_').value=human;
+  busy=false;
+  status(byAI?`The engine <b>swaps</b>: it takes the opening stone and plays ${nm(1)}. You are now ${nm(2)} — connect <b>left</b> to <b>right</b>. Your move.`:`You swap: that stone is yours and you are now ${nm(1)}. The engine (${nm(2)}) moves.`);
+  updateButtons();draw();
+  if(turn!==human)aiTurn();
+}
+$('bswap').onclick=()=>{if(human===2&&hist.length===1&&!busy)doSwap(false)};
+cv.addEventListener('pointermove',e=>{const r=cv.getBoundingClientRect();const i=pick(e.clientX-r.left,e.clientY-r.top);if(i!==hover){hover=i;draw()}});
+cv.addEventListener('pointerleave',()=>{hover=-1;draw()});
+cv.addEventListener('click',e=>{
+  if(over||busy||turn!==human)return;
+  const r=cv.getBoundingClientRect();const i=pick(e.clientX-r.left,e.clientY-r.top);
+  if(i<0||board[i])return;
+  const ended=place(i,human);
+  if(ended)return;
+  draw();
+  aiTurn();
+});
+$('bhint').onclick=async()=>{
+  if(busy||over||turn!==human)return;busy=true;updateButtons();status('Looking for a good move…');
+  const d=await ask({type:'search',board:Array.from(board),turn:human,iters:LV[2].it,ms:3000});
+  busy=false;if(over)return;
+  hintCell=d.r.move;setEval(human===1?d.r.winrate:1-d.r.winrate);
+  status(`Hint: try <b>${cname(hintCell)}</b> (dashed ring). Your move.`);updateButtons();draw();
+};
+$('bundo').onclick=()=>{
+  if(busy||!hist.length)return;
+  cancelAll();
+  let k=0;// undo until it is human's turn
+  do{const h=hist.pop();board[h.cell]=0;turn=h.player;k++}while(hist.length&&turn!==human);
+  if(turn!==human&&!hist.length&&human===2){/* engine will reopen */ }
+  over=false;winPath=null;hintCell=-1;
+  if(human===2&&!hist.length){turn=1;newGame();return}
+  status(`Your move (${nm(human)}).`);updateButtons();draw();
+};
+$('bnew').onclick=newGame;
+['size','side_','lvl'].forEach(id=>$(id).onchange=()=>{if(id!=='lvl')newGame()});
+$('nums').onchange=draw;
+$('bhelp').onclick=()=>$('help').showModal();
+window.addEventListener('resize',()=>{layout();draw()});
+game=new Hex(9);
+function boot(){game=new Hex(+$('size').value);newGame()}
+$('size').addEventListener('change',()=>{game=new Hex(+$('size').value)});
+$('size').value=9;game=new Hex(9);
+if(!localStorage.getItem('hex-seen')){localStorage.setItem('hex-seen','1');setTimeout(()=>$('help').showModal(),300)}
+// game must be rebuilt before newGame on size change
+const _ng=newGame;newGame=function(){game=new Hex(+$('size').value);_ng()};
+$('bnew').onclick=newGame;
+['size','side_'].forEach(id=>$(id).onchange=newGame);
+newGame();
+})();
+</script></body></html>
